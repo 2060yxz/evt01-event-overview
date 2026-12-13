@@ -37,8 +37,10 @@ cd ../frontend && npm ci && npm run dev
 
 ## 3. 数据模型与关键设计决定
 
-表（11 张）：`event`、`event_org`、`event_link`、`event_module_flag`、`task`、`task_dependency`、
+表（10 张）：`event`（我方角色存 `our_role`，带 CHECK `ck_event_role`）、`event_link`、`event_module_flag`、`task`、`task_dependency`、
 `event_transition_log`、`event_outbox`、`receipt`、`cooperation_stub`、`module_stat_stub`。
+
+> 2026-12-13 更正：旧文写「11 张」并列出 `event_org`，实际模型与迁移均为 10 张、无 `event_org`（角色直接存在 `event.our_role`）。
 
 统一字段：`id`(UUID)、`created_at`、`created_by`、`updated_at`、`deleted_at`（软删除）；业务表带 `event_id`；
 时间存 UTC、展示按 `event.timezone`；金额存整数分。

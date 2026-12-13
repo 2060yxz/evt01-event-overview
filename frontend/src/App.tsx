@@ -43,7 +43,7 @@ export default function App() {
           <a className={route.name === 'list' ? 'active' : ''} href="#/" data-testid="nav-list">
             活动总表
           </a>
-          {route.id && (
+          {route.name !== 'list' && route.id && (
             <>
               <a className={route.name === 'home' ? 'active' : ''} href={`#/events/${route.id}`}>
                 单场首页
