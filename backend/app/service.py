@@ -1,0 +1,368 @@
+"""领域逻辑：状态机、下一待办、逾期聚合、依赖闭包、首页汇总。
+
+所有数字现算，不建冗余列 —— AC1 的「改一处、总表与甘特同步」与 AC6 的逾期口径
+都靠这一条保证，而不是靠两处写回再对齐。
+"""
+
+from __future__ import annotations
+
+from collections import deque
+from datetime import datetime, timedelta, timezone
+from uuid import UUID
+
+from fastapi import HTTPException
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+
+from .models import (
+    CooperationStub,
+    Event,
+    EventOutbox,
+    EventTransitionLog,
+    ModuleStatStub,
+    Receipt,
+    Task,
+    TaskDependency,
+)
+
+TRANSITIONS: dict[str, set[str]] = {
+    "draft": {"preparing"},
+    "preparing": {"ongoing"},
+    "ongoing": {"wrapping"},
+    "wrapping": {"archived"},
+    "archived": set(),
+}
+
+OPEN_TASK_STATUSES = ("todo", "doing", "blocked")
+SUBSCRIBERS = ("EVT-02", "EVT-07", "EVT-09")  # 本单只发事件，订阅方用桩接收并落 receipt
+
+
+def now_utc() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+# ---------- 下一待办（现算，不落列） ----------
+def next_to_do(db: Session, event_id: UUID) -> Task | None:
+    """未完成任务里 due_at 最早的一条；同日按 created_at 先创建者。"""
+    stmt = (
+        select(Task)
+        .where(
+            Task.event_id == event_id,
+            Task.deleted_at.is_(None),
+            Task.status.in_(OPEN_TASK_STATUSES),
+            Task.due_at.is_not(None),
+        )
+        .order_by(Task.due_at.asc(), Task.created_at.asc())
+        .limit(1)
+    )
+    return db.scalars(stmt).first()
+
+
+# ---------- 逾期（任务侧 + 各模块上报，现算） ----------
+def overdue_task_count(db: Session, event_id: UUID) -> int:
+    stmt = select(func.count()).select_from(Task).where(
+        Task.event_id == event_id,
+        Task.deleted_at.is_(None),
+        Task.status.in_(OPEN_TASK_STATUSES),
+        Task.due_at.is_not(None),
+        Task.due_at < now_utc(),
+    )
+    return int(db.scalar(stmt) or 0)
+
+
+def module_overdue(db: Session, event_id: UUID) -> tuple[int, list[dict]]:
+    rows = db.scalars(
+        select(ModuleStatStub).where(ModuleStatStub.event_id == event_id).order_by(ModuleStatStub.module)
+    ).all()
+    total = 0
+    detail: list[dict] = []
+    for r in rows:
+        if not r.connected:
+            detail.append({"module": r.module, "name": r.name, "overdue": None, "connected": False})
+            continue
+        total += r.overdue
+        detail.append({"module": r.module, "name": r.name, "overdue": r.overdue, "connected": True})
+    return total, detail
+
+
+def overdue_total(db: Session, event_id: UUID) -> dict:
+    t = overdue_task_count(db, event_id)
+    m, detail = module_overdue(db, event_id)
+    return {"task_overdue": t, "module_overdue": m, "total": t + m, "breakdown": detail}
+
+
+# ---------- 状态机 ----------
+def change_status(db: Session, event: Event, to_status: str, reason: str | None, operator: str) -> Event:
+    if event.cancel_reason:
+        raise HTTPException(409, detail={"code": "event_cancelled_readonly", "message": "活动已取消，只读"})
+    if event.status == "archived":
+        raise HTTPException(409, detail={"code": "archived_is_terminal", "message": "已归档不可再流转"})
+    allowed = TRANSITIONS.get(event.status, set())
+    if to_status not in allowed:
+        raise HTTPException(
+            409,
+            detail={"code": "illegal_transition", "from": event.status, "to": to_status,
+                    "allowed": sorted(allowed)},
+        )
+    if to_status == "archived":
+        blockers = list_blockers(db, event.id)
+        if blockers:
+            raise HTTPException(
+                409,
+                detail={"code": "archive_blocked",
+                        "message": "有未处理遗留事项，须逐条关闭或转为带负责人与期限的跟踪任务",
+                        "items": blockers},
+            )
+
+    from_status = event.status
+    event.status = to_status
+    db.add(EventTransitionLog(event_id=event.id, from_status=from_status, to_status=to_status,
+                              reason=reason, operator=operator))
+    if to_status == "archived":
+        emit(db, event.id, "event.archived", {"event_id": str(event.id), "from": from_status})
+    db.flush()
+    return event
+
+
+def cancel_event(db: Session, event: Event, reason: str | None, operator: str) -> Event:
+    """取消活动：原因必填、发出取消事件；取消后活动只读（不可再流转、不可改任务）。"""
+    if not reason or not reason.strip():
+        raise HTTPException(422, detail={"code": "cancel_reason_required", "message": "取消活动必须填写原因"})
+    if event.status == "archived":
+        raise HTTPException(409, detail={"code": "archived_is_terminal"})
+    from_status = event.status
+    event.cancel_reason = reason.strip()
+    db.add(EventTransitionLog(event_id=event.id, from_status=from_status, to_status="cancelled",
+                              reason=reason.strip(), operator=operator))
+    emit(db, event.id, "event.cancelled", {"event_id": str(event.id), "reason": reason.strip()})
+    db.flush()
+    return event
+
+
+def emit(db: Session, event_id: UUID, event_type: str, payload: dict) -> EventOutbox:
+    ob = EventOutbox(event_id=event_id, event_type=event_type, payload=payload)
+    db.add(ob)
+    db.flush()
+    for sub in SUBSCRIBERS:
+        db.add(Receipt(outbox_id=ob.id, subscriber=sub, payload={"event_type": event_type, **payload}))
+    db.flush()
+    return ob
+
+
+def list_blockers(db: Session, event_id: UUID) -> list[dict]:
+    rows = db.scalars(
+        select(Task).where(
+            Task.event_id == event_id,
+            Task.deleted_at.is_(None),
+            Task.status.in_(OPEN_TASK_STATUSES),
+            # 已转为跟进任务（带负责人与期限）的条目视为已处理，不再作为归档闸门的遗留项
+            Task.is_follow_up.is_(False),
+        ).order_by(Task.due_at.asc().nulls_last(), Task.created_at.asc())
+    ).all()
+    out = []
+    for t in rows:
+        out.append({
+            "task_id": str(t.id),
+            "title": t.title,
+            "status": t.status,
+            "due_at": t.due_at.isoformat() if t.due_at else None,
+            "owner_id": t.owner_id,
+            "kind": "blocked_task" if t.status == "blocked" else ("follow_up" if t.is_follow_up else "open_task"),
+        })
+    return out
+
+
+# ---------- 依赖闭包（预览与落库共用同一个函数） ----------
+def downstream_closure(db: Session, event_id: UUID, task_id: UUID, depth_limit: int = 50) -> list[dict]:
+    edges = db.execute(
+        select(TaskDependency.predecessor_id, TaskDependency.successor_id)
+        .where(TaskDependency.event_id == event_id, TaskDependency.deleted_at.is_(None))
+    ).all()
+    adj: dict[UUID, list[UUID]] = {}
+    for pred, succ in edges:
+        adj.setdefault(pred, []).append(succ)
+
+    seen: dict[UUID, int] = {}
+    q: deque[tuple[UUID, int]] = deque([(task_id, 0)])
+    while q:
+        cur, depth = q.popleft()
+        if depth >= depth_limit:
+            continue
+        for succ in adj.get(cur, []):
+            nd = depth + 1
+            if succ in seen and seen[succ] <= nd:
+                continue
+            seen[succ] = nd
+            q.append((succ, nd))
+    seen.pop(task_id, None)
+    return [{"task_id": k, "depth": v} for k, v in sorted(seen.items(), key=lambda kv: kv[1])]
+
+
+def _dur(task: Task, default_days: int = 1) -> timedelta:
+    if task.start_at and task.due_at:
+        d = task.due_at - task.start_at
+        return d if d > timedelta(0) else timedelta(days=default_days)
+    return timedelta(days=default_days)
+
+
+def preview_reschedule(db: Session, task: Task, new_start: datetime) -> list[dict]:
+    """不落库：按依赖闭包逐级推算受影响后置节点。"""
+    closure = downstream_closure(db, task.event_id, task.id)
+    lag_by_pair = {
+        (p, s): lag
+        for p, s, lag in db.execute(
+            select(TaskDependency.predecessor_id, TaskDependency.successor_id, TaskDependency.lag_days)
+            .where(TaskDependency.event_id == task.event_id, TaskDependency.deleted_at.is_(None))
+        ).all()
+    }
+    tasks = {t.id: t for t in db.scalars(select(Task).where(Task.event_id == task.event_id)).all()}
+    shifted: dict[UUID, datetime] = {task.id: new_start}
+    out: list[dict] = []
+
+    for item in closure:
+        tid = item["task_id"]
+        t = tasks.get(tid)
+        if t is None:
+            continue
+        preds = [p for (p, s) in lag_by_pair if s == tid]
+        base: datetime | None = None
+        for p in preds:
+            if p in shifted and p in tasks:
+                lag = lag_by_pair[(p, tid)]
+                cand = shifted[p] + _dur(tasks[p]) + timedelta(days=lag)
+                base = cand if base is None else max(base, cand)
+        new_s = base if base is not None else (t.start_at or new_start)
+        shifted[tid] = new_s
+        out.append({
+            "task_id": str(tid),
+            "title": t.title,
+            "depth": item["depth"],
+            "old_start": t.start_at.isoformat() if t.start_at else None,
+            "old_end": t.due_at.isoformat() if t.due_at else None,
+            "new_start": new_s.isoformat(),
+            "new_end": (new_s + _dur(t)).isoformat(),
+        })
+    return out
+
+
+def apply_reschedule(db: Session, task: Task, new_start: datetime, mode: str, operator: str) -> dict:
+    old_start = task.start_at
+    delta = (new_start - old_start) if old_start else timedelta(0)
+    preview = preview_reschedule(db, task, new_start)
+
+    task.start_at = new_start
+    if task.due_at:
+        task.due_at = task.due_at + delta
+    db.flush()
+
+    moved: list[dict] = []
+    blocked: list[dict] = []
+    if mode == "cascade":
+        by_id = {t.id: t for t in db.scalars(select(Task).where(Task.event_id == task.event_id)).all()}
+        for item in preview:
+            t = by_id.get(UUID(item["task_id"]))
+            if t is None:
+                continue
+            new_s = datetime.fromisoformat(item["new_start"])
+            t.start_at = new_s
+            t.due_at = new_s + _dur(t)
+            moved.append({"task_id": str(t.id), "title": t.title,
+                          "start_at": t.start_at.isoformat(), "due_at": t.due_at.isoformat()})
+    else:  # only_current：后置不动；违反依赖的标记 blocked 并给出提示
+        by_id = {t.id: t for t in db.scalars(select(Task).where(Task.event_id == task.event_id)).all()}
+        for item in preview:
+            t = by_id.get(UUID(item["task_id"]))
+            if t is None:
+                continue
+            if t.start_at and datetime.fromisoformat(item["new_start"]) and t.start_at < datetime.fromisoformat(item["new_start"]):
+                t.status = "blocked"
+                blocked.append({"task_id": str(t.id), "title": t.title,
+                                "reason": "前置已后移，后置起点早于前置结束"})
+
+    emit(db, task.event_id, "event.rescheduled",
+         {"event_id": str(task.event_id), "task_id": str(task.id), "mode": mode,
+          "new_start": new_start.isoformat(), "operator": operator})
+    db.flush()
+    return {"mode": mode, "moved": moved, "blocked": blocked, "preview": preview,
+            "task": {"id": str(task.id),
+                     "start_at": task.start_at.isoformat() if task.start_at else None,
+                     "due_at": task.due_at.isoformat() if task.due_at else None}}
+
+
+# ---------- 首页汇总 ----------
+ROLE_BLOCK_ORDER = {
+    "协办": ["external_organizer", "receivable", "resources_negotiated"],
+    "主办": ["registered_count", "day_schedule", "staff_gap", "deliverable"],
+}
+BLOCK_NAMES = {
+    "external_organizer": "外部主办方",
+    "receivable": "我方待收",
+    "resources_negotiated": "已谈资源",
+    "registered_count": "报名人数",
+    "day_schedule": "当日排期",
+    "staff_gap": "到岗缺口",
+    "deliverable": "我方待交付",
+}
+
+
+def build_summary(db: Session, event: Event) -> dict:
+    stats = {
+        s.module: s
+        for s in db.scalars(select(ModuleStatStub).where(ModuleStatStub.event_id == event.id)).all()
+    }
+    coop = db.scalars(
+        select(CooperationStub).where(CooperationStub.event_id == event.id).order_by(CooperationStub.created_at)
+    ).all()
+
+    order = ROLE_BLOCK_ORDER[event.our_role]
+    blocks = []
+    for key in order:
+        s = stats.get(key)
+        if s is None:
+            blocks.append({"key": key, "name": BLOCK_NAMES[key], "value": None,
+                           "breakdown": [], "connected": False, "link": None})
+            continue
+        blocks.append({
+            "key": key,
+            "name": BLOCK_NAMES[key] if key in BLOCK_NAMES else s.name,
+            "value": s.value,
+            "breakdown": s.breakdown or [],
+            "connected": s.connected,
+            "link": f"/api/events/{event.id}/summary/{key}",
+        })
+
+    updated = [s.updated_at for s in stats.values()] or [event.updated_at]
+    return {
+        "event_id": str(event.id),
+        "our_role": event.our_role,
+        "role_order": order,
+        "status": event.status,
+        "scheduled_date": event.scheduled_date.isoformat() if event.scheduled_date else None,
+        "city": event.city,
+        "timezone": event.timezone,
+        "blocks": blocks,
+        "cooperation": [
+            {"counterparty": c.counterparty, "item": c.item, "status": c.status, "note": c.note} for c in coop
+        ],
+        "blockers": list_blockers(db, event.id),
+        "overdue": overdue_total(db, event.id),
+        "next_step": event.next_step,
+        "updated_at_max": max(updated).isoformat(),
+    }
+
+
+def block_detail(db: Session, event: Event, key: str) -> dict:
+    s = db.scalars(
+        select(ModuleStatStub).where(ModuleStatStub.event_id == event.id, ModuleStatStub.module == key)
+    ).first()
+    if s is None:
+        raise HTTPException(404, detail={"code": "block_not_found", "key": key})
+    return {
+        "key": key,
+        "name": BLOCK_NAMES.get(key, s.name),
+        "value": s.value,
+        "breakdown": s.breakdown or [],
+        "sum_of_breakdown": sum(int(x.get("value", 0)) for x in (s.breakdown or [])),
+        "connected": s.connected,
+        "updated_at": s.updated_at.isoformat(),
+    }

@@ -1,0 +1,7 @@
+$ node node_modules/playwright/cli.js test   # cwd: frontend/  (Playwright 1.66.0, Chromium 160, viewport 1600x1000)
+
+Running 1 test using 1 worker
+
+  ✓  1 tests/e2e/evt01.spec.ts:7:1 › EVT-01 全流程：AC1 改期联动 / AC2 待定场 / AC3 拖动三选 / AC4 两视图 / AC5 归档闸门 / AC6 筛选 (45.8s)
+
+  1 passed (47.7s)

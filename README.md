@@ -1,0 +1,115 @@
+# EVT-01 活动总览与推进（活动总表 / 单场首页 / 任务表与甘特图 / 阶段与归档）
+
+本仓库是 ClawHunt problem 4563 的交付物。范围：活动总览与推进，不含支付售票、财务凭证入账、跨渠道自动群发，
+不含 EVT-02/04/05/06/07/08/09/10 本体（只提供桩与集成点）。全部演示数据虚构。
+
+## 1. 验证环境（均为本仓库实测，非预期值）
+
+| 组件 | 版本 / 来源 |
+|---|---|
+| Python | 3.11.16（`uv python` 提供的 CPython，`uv run --python 3.11`） |
+| PostgreSQL | 16.2（`pgserver` 内嵌二进制，本机直接起库；无 docker、无 root） |
+| Node | v20.19.2 |
+| npm | 10.9.2（本机验证用；仓库不附带 npm，用系统自带的 npm 即可，`npm -v` 应为 10.x 以上） |
+| Playwright | 1.x + Chromium 160（`node node_modules/playwright/cli.js install chromium`） |
+
+docker compose 写法见 `docker-compose.yml`，但**验证记录以本机真实 PG 16.2 的输出为准**（本交付环境无 docker）。
+
+## 2. 起服务
+
+```bash
+# 1) 起本机 PostgreSQL 16.2
+nohup uv run --python 3.11 python scripts/pg_up.py > .pg.log 2>&1 &
+sleep 20
+# 2) 建库并导出连接串
+export DATABASE_URL="$(uv run --python 3.11 python scripts/make_db.py | tail -1)"
+# 3) 迁移 + 种子
+cd backend
+uv run --python 3.11 alembic upgrade head
+uv run --python 3.11 python -m app.seed
+# 4) 起 API
+uv run --python 3.11 uvicorn app.main:app --reload --port 8099
+# 5) 前端
+cd ../frontend && npm ci && npm run dev
+```
+
+一条命令串起后端验证：`bash scripts/verify.sh`。
+
+## 3. 数据模型与关键设计决定
+
+表（11 张）：`event`、`event_org`、`event_link`、`event_module_flag`、`task`、`task_dependency`、
+`event_transition_log`、`event_outbox`、`receipt`、`cooperation_stub`、`module_stat_stub`。
+
+统一字段：`id`(UUID)、`created_at`、`created_by`、`updated_at`、`deleted_at`（软删除）；业务表带 `event_id`；
+时间存 UTC、展示按 `event.timezone`；金额存整数分。
+
+**不建冗余列**：「下一待办」= 未完成任务按 `due_at` 取最早一条现算（同日按 `created_at` 先创建者）；
+「逾期项数」= 逾期任务数 + Σ 各模块上报逾期，现算。因此「改一处、总表与甘特同步」是同一数据源的结构结果，
+而不是两处各写一次再对齐。
+
+事件：`event.rescheduled`、`event.cancelled`、`event.archived` 写 `event_outbox`，由桩订阅方
+（EVT-02 / EVT-07 / EVT-09）落 `receipt`，投递记录见 `GET /api/events/{id}/events` 与 `/receipts`。
+
+## 4. 接口
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| POST | `/api/events` | 建活动（`name`/`city`/`our_role`/`owner_id` 必填，`scheduled_date` 可空=日期待定） |
+| GET | `/api/events` | 总表；筛选 `city`/`our_role`/`owner_id`/`status`/`date_from`/`date_to`/`include_undated`；返回 `next_to_do`、`overdue` |
+| GET | `/api/events/{id}` | 单场详情 + 下一待办 + 逾期 |
+| POST | `/api/events/{id}/status` | 阶段流转（白名单），归档前跑闸门 |
+| POST | `/api/events/{id}/cancel` | 取消（原因必填 422，发 `event.cancelled`） |
+| GET | `/api/events/{id}/blockers` | 未处理遗留事项 |
+| GET | `/api/events/{id}/events` · `/receipts` · `/transition-log` | 事件、订阅 receipt、流转日志 |
+| POST | `/api/events/{id}/tasks` | 建任务；`is_follow_up=true` 时 `owner_id` 与 `due_at` 必填（缺失 422） |
+| GET | `/api/tasks` | 表格视图；`event_id`/`date_from`/`date_to` |
+| GET | `/api/events/{id}/gantt` | 甘特视图（与表格同一批记录） |
+| PATCH | `/api/tasks/{id}` | 改任务（改 `due_at` 即触发总表与甘特同步） |
+| POST | `/api/events/{id}/dependencies` | 建依赖（成环返 409 并给路径） |
+| POST | `/api/tasks/{id}/reschedule-preview` | 拖动预演，不落库 |
+| POST | `/api/tasks/{id}/reschedule` | `mode=cascade|only_current` 落库 |
+| GET | `/api/events/{id}/summary` | 首页汇总（按 `our_role` 给区块顺序） |
+| GET | `/api/events/{id}/summary/{key}` | 数字下钻（`receivable`、`deliverable`、`registered_count`…） |
+
+## 5. 验收对照
+
+见 `docs/acceptance-index.md`：每条验收 → 接口/页面/测试文件 → 本次实跑的命令与原始输出、截图文件名。
+
+## 6. 边界与不做
+
+- 不做支付售票、财务凭证入账、跨渠道自动群发；不做小程序/原生 app。
+- 活动模板复制仅预留 `event.template_source_id`，不实现。
+- EVT-02/04/05/06/07/08/09/10 未交付，一律用 `cooperation_stub` / `module_stat_stub` 桩，页面标注「模块未接入·桩数据」。
+- 权限按 EVT-09 约定用桩（请求头 `X-Stub-User`），EVT-09 交付后替换 middleware 一处。
+- 演示数据全部虚构。
+
+## 7. 截图与录屏索引（AC7）
+
+截图与录屏均由 `frontend/tests/e2e/evt01.spec.ts` 在真实运行中自动落盘到 `docs/shots/`，
+viewport 1600×1000（fullPage 时高度随内容），非人工摆拍。其中 `ac01-总表改期前后对照.png` 与 `ac04-首页两视图.png` 由 ImageMagick montage 把两张原图并排拼接（仅拼接，未改像素），便于一图看对比。
+
+| 文件 | 对应验收条 | 页面 / 场景 |
+|---|---|---|
+| `docs/shots/ac01-总表改期前.png` | AC1 | 总表：四场活动（含日期待定场）、下一待办、逾期「任务 0 + 模块 1」、待兑现权益 |
+| `docs/shots/ac01-总表改期后.png` | AC1 | 同一张总表，广州场下一待办变为 2026-12-18，其余三场逐字段不变 |
+| `docs/shots/ac01-甘特同步.png` | AC1 | 广州场甘特图：T3 场地复勘 2026-12-16 → 2026-12-18，与表格同一条记录 |
+| `docs/shots/ac02-待定场任务与合作进展.png` | AC2 | 深圳（日期待定）首页：合作进展「深大团委」可见、新建任务后任务列表出现新任务 |
+| `docs/shots/ac03-拖动三选对话框.png` | AC3 | 北京场甘特：拖动 T2 后弹出三选（放弃 / 只改当前任务 / 一并调整）与受影响后续节点 T3、T4 |
+| `docs/shots/ac04-协办首页与数字下钻.png` | AC4 | 上海（协办）首页：区块顺序「外部主办方 → 我方待收 → 已谈资源」，点数字下钻明细相加一致 |
+| `docs/shots/ac04-主办首页与数字下钻.png` | AC4 | 北京（主办）首页：区块顺序「报名人数 → 当日排期 → 到岗缺口 → 我方待交付」，下钻 + 下一步提示 |
+| `docs/shots/ac05-归档闸门409与逐条处理.png` | AC5 | 北京场阶段与归档：收尾中 → 归档被拦（409，3 条遗留），逐条关闭/转跟进任务入口 |
+| `docs/shots/ac06-筛选与逾期口径.png` | AC6 | 总表按时间区间筛选（2027-01-01～2027-02-01）：仅北京场入选，日期待定场被排除并在旁注说明 |
+| `docs/shots/ac01-总表改期前后对照.png` | AC1 | 上面两张原图左右拼接（ImageMagick montage，像素未改）：左改期前、右改期后，同一任务 T3 |
+| `docs/shots/ac04-首页两视图.png` | AC4 | 左右拼接：左 北京（主办）优先看报名数→当日排期→到岗缺口→我方待交付；右 上海（协办）优先看外部主办方→我方待收→已谈资源，明细合计与总数一致 |
+| `docs/shots/demo.webm` | AC1→AC6 | 全流程录屏（约 45 秒，webm，浏览器可直接播放） |
+
+## 8. 验证原始输出
+
+| 文件 | 内容 |
+|---|---|
+| `docs/verify-raw.txt` | `bash scripts/verify.sh` 全文（起库 → 迁移 → seed → pytest） |
+| `docs/pytest-raw.txt` | `pytest -q` 全文（含 warnings 与耗时） |
+| `docs/pytest-v-raw.txt` | `pytest -v` 全文（18 条用例全名） |
+| `docs/playwright-raw.txt` | `npx playwright test` 全文 |
+| `docs/curl-raw.txt` | 打活服务的 `curl /api/events` 与 `/healthz` 原文 |
+| `docs/versions-raw.txt` | 版本串（Python / Node / npm / PostgreSQL） |

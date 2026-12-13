@@ -1,0 +1,11 @@
+.venv/
+.pg_uri
+.pg.log
+.uvicorn.log
+node_modules/
+__pycache__/
+*.pyc
+tools/npm/
+frontend/test-results/
+.pytest_cache/
+.uvicorn2.log

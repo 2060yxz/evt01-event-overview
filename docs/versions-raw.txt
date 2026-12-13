@@ -1,0 +1,13 @@
+$ uv run --python 3.11 python -V
+Python 3.11.16
+$ node -v
+v20.19.2
+$ npm -v
+10.9.2
+$ psql -c "show server_version"
+ server_version 
+----------------
+ 16.2
+(1 row)
+$ node node_modules/playwright/cli.js --version
+Version 1.66.0

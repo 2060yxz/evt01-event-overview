@@ -1,0 +1,8 @@
+$ curl -s http://127.0.0.1:8099/healthz
+{"ok":true}
+$ curl -s http://127.0.0.1:8099/api/events
+count 4
+北京 主办 status=preparing date_tbd=False next_to_do=T2 物料设计 due=2026-12-18T17:00:00+08:00 overdue total=1（task_overdue 0 + module_overdue 1）
+上海 协办 status=ongoing date_tbd=False next_to_do=T2 展位搭建 due=2026-12-19T17:00:00+08:00 overdue total=1（task_overdue 0 + module_overdue 1）
+广州 主办 status=preparing date_tbd=False next_to_do=T3 场地复勘 due=2026-12-17T17:00:00+08:00 overdue total=0（task_overdue 0 + module_overdue 0）
+深圳 主办 status=draft date_tbd=True next_to_do=T1 场地候选清单 due=2026-12-21T17:00:00+08:00 overdue total=0（task_overdue 0 + module_overdue 0）

@@ -1,0 +1,14 @@
+# 等价的一键起库路径。交付验证环境无 docker，验证记录以本机 PostgreSQL 16.2 实跑输出为准
+# （见 docs/raw/verify-raw.txt）；本文件仅用于在支持 docker 的机器上复现同一套 schema。
+services:
+  db:
+    image: postgres:16
+    environment:
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: evt
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d evt"]
+      interval: 5s
+      retries: 10
