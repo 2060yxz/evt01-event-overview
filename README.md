@@ -149,9 +149,10 @@ viewport 1600×1000（fullPage 时高度随内容），非人工摆拍。其中 
 | 文件 | 内容 |
 |---|---|
 | `docs/verify-raw.txt` | `bash scripts/verify.sh` 全文（起库 → 迁移 → seed → pytest） |
-| `docs/pytest-raw.txt` | `pytest -q` 全文（含 warnings 与耗时） |
+| `docs/pytest-raw.txt` | `pytest -q` 全文（含 warnings 与耗时，25 passed） |
 | `docs/pytest-v-raw.txt` | `pytest -v` 全文（25 条用例全名，7 个测试文件） |
-| `docs/playwright-raw.txt` | `npx playwright test` 全文 |
+| `docs/playwright-raw.txt` | `npx playwright test` 全文（首版 evt01.spec.ts 单条，1 passed） |
+| `docs/playwright-rew-raw.txt` | 返工后两条 e2e（evt01.spec.ts + rework.spec.ts），2 passed |
 | `docs/curl-raw.txt` | 打活服务的 `curl /api/events` 与 `/healthz` 原文 |
 | `docs/versions-raw.txt` | 版本串（Python / Node / npm / PostgreSQL） |
 
