@@ -21,6 +21,32 @@ paths:
             application/json:
               schema: {$ref: '#/components/schemas/Summary'}
         '404': {description: 活动不存在}
+  /api/events/{event_id}/blockers:
+    get:
+      summary: 阻塞事项（阻塞任务 + 各模块上报）；归档遗留另在 archive_leftovers
+      parameters:
+        - {name: event_id, in: path, required: true, schema: {type: string, format: uuid}}
+      responses:
+        '200':
+          description: 两条口径分开返回
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [count, items, scope, archive_leftovers]
+                properties:
+                  count: {type: integer}
+                  scope: {type: string, example: blocked_tasks_and_module_blockers}
+                  items:
+                    type: array
+                    items: {$ref: '#/components/schemas/Blocker'}
+                  archive_leftovers:
+                    type: object
+                    properties:
+                      count: {type: integer}
+                      items:
+                        type: array
+                        items: {type: object}
   /api/events/{event_id}/summary/{key}:
     get:
       summary: 单个数字的组成明细（含逐条 items）
