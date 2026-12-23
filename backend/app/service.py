@@ -19,6 +19,7 @@ from .models import (
     Event,
     EventOutbox,
     EventTransitionLog,
+    ModuleBlocker,
     ModuleStatStub,
     Receipt,
     Task,
@@ -105,7 +106,7 @@ def change_status(db: Session, event: Event, to_status: str, reason: str | None,
                     "allowed": sorted(allowed)},
         )
     if to_status == "archived":
-        blockers = list_blockers(db, event.id)
+        blockers = list_archive_leftovers(db, event.id)
         if blockers:
             raise HTTPException(
                 409,
@@ -150,6 +151,46 @@ def emit(db: Session, event_id: UUID, event_type: str, payload: dict) -> EventOu
 
 
 def list_blockers(db: Session, event_id: UUID) -> list[dict]:
+    """阻塞事项：状态为阻塞的任务 + 各模块上报的阻塞项（两条来源，各带来源字段）。"""
+    rows = db.scalars(
+        select(Task).where(
+            Task.event_id == event_id,
+            Task.deleted_at.is_(None),
+            Task.status == "blocked",
+            Task.is_follow_up.is_(False),
+        ).order_by(Task.due_at.asc().nulls_last(), Task.created_at.asc())
+    ).all()
+    out: list[dict] = []
+    for t in rows:
+        out.append({
+            "source": "task",
+            "task_id": str(t.id),
+            "title": t.title,
+            "status": t.status,
+            "due_at": t.due_at.isoformat() if t.due_at else None,
+            "owner_id": t.owner_id,
+            "updated_at": t.updated_at.isoformat(),
+        })
+    mb = db.scalars(
+        select(ModuleBlocker)
+        .where(ModuleBlocker.event_id == event_id, ModuleBlocker.resolved_at.is_(None))
+        .order_by(ModuleBlocker.reported_at.asc())
+    ).all()
+    for b in mb:
+        out.append({
+            "source": "module",
+            "blocker_id": str(b.id),
+            "module": b.module,
+            "title": b.title,
+            "ref_id": b.ref_id,
+            "detail": b.detail,
+            "reported_at": b.reported_at.isoformat(),
+        })
+    return out
+
+
+def list_archive_leftovers(db: Session, event_id: UUID) -> list[dict]:
+    """归档闸门的遗留项口径：所有未完成任务（含待开始/进行中），与「阻塞事项」不是同一个口径。"""
     rows = db.scalars(
         select(Task).where(
             Task.event_id == event_id,
@@ -279,7 +320,7 @@ def apply_reschedule(db: Session, task: Task, new_start: datetime, mode: str, op
                 blocked.append({"task_id": str(t.id), "title": t.title,
                                 "reason": "前置已后移，后置起点早于前置结束"})
 
-    emit(db, task.event_id, "event.rescheduled",
+    emit(db, task.event_id, "task.rescheduled",
          {"event_id": str(task.event_id), "task_id": str(task.id), "mode": mode,
           "new_start": new_start.isoformat(), "operator": operator})
     db.flush()
@@ -290,10 +331,16 @@ def apply_reschedule(db: Session, task: Task, new_start: datetime, mode: str, op
 
 
 # ---------- 首页汇总 ----------
-ROLE_BLOCK_ORDER = {
+# 角色只决定先后顺序；每个数字在任何角色下都在，且都能点开看组成明细。
+BLOCK_KEYS = [
+    "external_organizer", "receivable", "resources_negotiated",
+    "registered_count", "day_schedule", "staff_gap", "deliverable",
+]
+ROLE_FIRST = {
     "协办": ["external_organizer", "receivable", "resources_negotiated"],
     "主办": ["registered_count", "day_schedule", "staff_gap", "deliverable"],
 }
+COMPUTED_KEYS = ["equity_pending", "overdue_total"]
 BLOCK_NAMES = {
     "external_organizer": "外部主办方",
     "receivable": "我方待收",
@@ -302,7 +349,48 @@ BLOCK_NAMES = {
     "day_schedule": "当日排期",
     "staff_gap": "到岗缺口",
     "deliverable": "我方待交付",
+    "equity_pending": "待兑现权益",
+    "overdue_total": "逾期合计",
 }
+
+
+def role_order(role: str) -> list[str]:
+    first = ROLE_FIRST.get(role, [])
+    return first + [k for k in BLOCK_KEYS if k not in first] + COMPUTED_KEYS
+
+
+def overdue_items(db: Session, event: Event) -> dict:
+    """逾期合计的组成：任务侧逐条 + 各模块上报数，两段分开列。"""
+    now = now_utc()
+    rows = db.scalars(
+        select(Task).where(
+            Task.event_id == event.id,
+            Task.deleted_at.is_(None),
+            Task.status.in_(OPEN_TASK_STATUSES),
+            Task.due_at.is_not(None),
+            Task.due_at < now,
+        ).order_by(Task.due_at.asc())
+    ).all()
+    task_items = [{
+        "label": t.title,
+        "value": 1,
+        "task_id": str(t.id),
+        "due_at": t.due_at.isoformat() if t.due_at else None,
+        "owner_id": t.owner_id,
+    } for t in rows]
+    m_total, m_detail = module_overdue(db, event.id)
+    module_items = [{
+        "label": f"{d['name']}（{d['module']}）",
+        "value": d["overdue"],
+        "module": d["module"],
+        "connected": d["connected"],
+    } for d in m_detail if (d["overdue"] or 0) > 0 or d["connected"] is False]
+    return {
+        "task_overdue": len(task_items),
+        "module_overdue": m_total,
+        "total": len(task_items) + m_total,
+        "items": task_items + module_items,
+    }
 
 
 def build_summary(db: Session, event: Event) -> dict:
@@ -314,13 +402,22 @@ def build_summary(db: Session, event: Event) -> dict:
         select(CooperationStub).where(CooperationStub.event_id == event.id).order_by(CooperationStub.created_at)
     ).all()
 
-    order = ROLE_BLOCK_ORDER[event.our_role]
+    order = role_order(event.our_role)
     blocks = []
     for key in order:
+        if key == "overdue_total":
+            ov = overdue_items(db, event)
+            blocks.append({
+                "key": key, "name": BLOCK_NAMES[key], "value": ov["total"],
+                "breakdown": [{"label": "任务逾期", "value": ov["task_overdue"]},
+                              {"label": "各模块上报", "value": ov["module_overdue"]}],
+                "connected": True, "link": f"/api/events/{event.id}/summary/{key}",
+            })
+            continue
         s = stats.get(key)
         if s is None:
             blocks.append({"key": key, "name": BLOCK_NAMES[key], "value": None,
-                           "breakdown": [], "connected": False, "link": None})
+                           "breakdown": [], "connected": False, "link": f"/api/events/{event.id}/summary/{key}"})
             continue
         blocks.append({
             "key": key,
@@ -331,7 +428,13 @@ def build_summary(db: Session, event: Event) -> dict:
             "link": f"/api/events/{event.id}/summary/{key}",
         })
 
-    updated = [s.updated_at for s in stats.values()] or [event.updated_at]
+    # 最近一次更新 = 各模块（含模块上报的阻塞项）里最新的一条
+    marks = [s.updated_at for s in stats.values()]
+    marks += [b.reported_at for b in db.scalars(
+        select(ModuleBlocker).where(ModuleBlocker.event_id == event.id, ModuleBlocker.resolved_at.is_(None))
+    ).all()]
+    updated_at_max = (max(marks) if marks else event.updated_at).isoformat()
+
     return {
         "event_id": str(event.id),
         "our_role": event.our_role,
@@ -345,13 +448,27 @@ def build_summary(db: Session, event: Event) -> dict:
             {"counterparty": c.counterparty, "item": c.item, "status": c.status, "note": c.note} for c in coop
         ],
         "blockers": list_blockers(db, event.id),
+        "blockers_scope": "状态为阻塞的任务 + 各模块上报的阻塞项；归档闸门另用 list_archive_leftovers 口径",
         "overdue": overdue_total(db, event.id),
         "next_step": event.next_step,
-        "updated_at_max": max(updated).isoformat(),
+        "updated_at_max": updated_at_max,
     }
 
 
 def block_detail(db: Session, event: Event, key: str) -> dict:
+    if key == "overdue_total":
+        ov = overdue_items(db, event)
+        return {
+            "key": key,
+            "name": BLOCK_NAMES[key],
+            "value": ov["total"],
+            "breakdown": [{"label": "任务逾期", "value": ov["task_overdue"]},
+                          {"label": "各模块上报", "value": ov["module_overdue"]}],
+            "items": ov["items"],
+            "sum_of_breakdown": ov["total"],
+            "connected": True,
+            "updated_at": event.updated_at.isoformat(),
+        }
     s = db.scalars(
         select(ModuleStatStub).where(ModuleStatStub.event_id == event.id, ModuleStatStub.module == key)
     ).first()
@@ -362,7 +479,25 @@ def block_detail(db: Session, event: Event, key: str) -> dict:
         "name": BLOCK_NAMES.get(key, s.name),
         "value": s.value,
         "breakdown": s.breakdown or [],
+        "items": s.breakdown or [],
         "sum_of_breakdown": sum(int(x.get("value", 0)) for x in (s.breakdown or [])),
         "connected": s.connected,
         "updated_at": s.updated_at.isoformat(),
     }
+
+
+def reschedule_event(db: Session, event: Event, new_date, operator: str) -> dict:
+    """改活动举办日期：只有真的变了才发事件（event.rescheduled）。"""
+    old = event.scheduled_date
+    if old == new_date:
+        return {"changed": False, "scheduled_date": None if new_date is None else new_date.isoformat()}
+    event.scheduled_date = new_date
+    emit(db, event.id, "event.rescheduled", {
+        "event_id": str(event.id),
+        "old_scheduled_date": old.isoformat() if old else None,
+        "scheduled_date": new_date.isoformat() if new_date else None,
+        "operator": operator,
+    })
+    db.flush()
+    return {"changed": True, "old_scheduled_date": old.isoformat() if old else None,
+            "scheduled_date": None if new_date is None else new_date.isoformat()}

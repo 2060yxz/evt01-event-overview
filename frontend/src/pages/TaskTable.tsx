@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { errorText, get, prettyDate, prettyTime, send } from '../api'
+import { errorText, get, prettyDate, prettyTime, send, TASK_STATUSES, TASK_STATUS_CN } from '../api'
 
 export default function TaskTable({ id, nav }: { id: string; nav: (h: string) => void }) {
   const [tasks, setTasks] = useState<any[]>([])
@@ -7,7 +7,7 @@ export default function TaskTable({ id, nav }: { id: string; nav: (h: string) =>
   const [msg, setMsg] = useState('')
   const [err, setErr] = useState('')
   const [drafts, setDrafts] = useState<Record<string, string>>({})
-  const [form, setForm] = useState({ title: '', start: '', due: '' })
+  const [form, setForm] = useState({ title: '', start: '', due: '', owner: '', cooperation_ref: '', stage_ref: '', material_ref: '' })
 
   const load = async () => {
     const [t, d] = await Promise.all([get(`/api/tasks?event_id=${id}`), get(`/api/events/${id}`)])
@@ -33,17 +33,33 @@ export default function TaskTable({ id, nav }: { id: string; nav: (h: string) =>
     setMsg(`已改期：${t.title} 到期 ${day}（同一条任务记录；总表「下一待办」与甘特图读同一数据源，刷新即同步）`)
   }
 
+  const patchTask = async (t: any, patch: any, note: string) => {
+    setErr('')
+    const r = await send('PATCH', `/api/tasks/${t.id}`, patch)
+    if (!r.ok) {
+      setErr(errorText(r.body))
+      setMsg('')
+      return
+    }
+    await load()
+    setMsg(`${note}：${t.title}`)
+  }
+
   const createTask = async () => {
     setErr('')
     const body: any = { title: form.title }
     if (form.start) body.start_at = `${form.start}T09:00:00+00:00`
     if (form.due) body.due_at = `${form.due}T09:00:00+00:00`
+    if (form.owner.trim()) body.owner_id = form.owner.trim()
+    if (form.cooperation_ref.trim()) body.cooperation_ref = form.cooperation_ref.trim()
+    if (form.stage_ref.trim()) body.stage_ref = form.stage_ref.trim()
+    if (form.material_ref.trim()) body.material_ref = form.material_ref.trim()
     const r = await send('POST', `/api/events/${id}/tasks`, body)
     if (!r.ok) {
       setErr(errorText(r.body))
       return
     }
-    setForm({ title: '', start: '', due: '' })
+    setForm({ title: '', start: '', due: '', owner: '', cooperation_ref: '', stage_ref: '', material_ref: '' })
     await load()
     setMsg('已新建任务：日期待定的活动同样可以建任务与排期')
   }
@@ -70,9 +86,10 @@ export default function TaskTable({ id, nav }: { id: string; nav: (h: string) =>
             <tr>
               <th>任务</th>
               <th>状态</th>
-              <th>开始</th>
+              <th>开始（可改）</th>
               <th>到期（可改）</th>
-              <th>负责人</th>
+              <th>负责人（可改）</th>
+              <th>关联 合作 / 环节 / 物料</th>
               <th>updated_at</th>
               <th />
             </tr>
@@ -81,8 +98,29 @@ export default function TaskTable({ id, nav }: { id: string; nav: (h: string) =>
             {tasks.map((t: any) => (
               <tr key={t.id} data-testid="task-row">
                 <td>{t.title}</td>
-                <td>{t.status}</td>
-                <td className="mono">{prettyDate(t.start_at)}</td>
+                <td>
+                  <select
+                    data-testid={`status-${t.title.split(' ')[0]}`}
+                    value={t.status}
+                    onChange={(e) => patchTask(t, { status: e.target.value }, '已改状态')}
+                  >
+                    {TASK_STATUSES.map((st) => (
+                      <option key={st} value={st}>
+                        {TASK_STATUS_CN[st]}
+                      </option>
+                    ))}
+                  </select>
+                </td>
+                <td>
+                  <input
+                    type="date"
+                    data-testid={`start-input-${t.title.split(' ')[0]}`}
+                    defaultValue={(t.start_at ?? '').slice(0, 10)}
+                    onChange={(e) =>
+                      e.target.value && patchTask(t, { start_at: `${e.target.value}T09:00:00+00:00` }, '已改开始时间')
+                    }
+                  />
+                </td>
                 <td>
                   <input
                     type="date"
@@ -91,7 +129,20 @@ export default function TaskTable({ id, nav }: { id: string; nav: (h: string) =>
                     onChange={(e) => setDrafts({ ...drafts, [t.id]: e.target.value })}
                   />
                 </td>
-                <td>{t.owner_id ?? '—'}</td>
+                <td>
+                  <input
+                    data-testid={`owner-${t.title.split(' ')[0]}`}
+                    defaultValue={t.owner_id ?? ''}
+                    placeholder="未指派"
+                    onBlur={(e) => {
+                      const v = e.target.value.trim()
+                      if (v && v !== (t.owner_id ?? '')) patchTask(t, { owner_id: v }, '已改负责人')
+                    }}
+                  />
+                </td>
+                <td className="mono sub">
+                  {t.cooperation_ref ?? '—'} / {t.stage_ref ?? '—'} / {t.material_ref ?? '—'}
+                </td>
                 <td className="mono sub">{prettyTime(t.updated_at)}</td>
                 <td>
                   <button
@@ -123,6 +174,25 @@ export default function TaskTable({ id, nav }: { id: string; nav: (h: string) =>
           <label>
             到期
             <input data-testid="new-due" type="date" value={form.due} onChange={(e) => setForm({ ...form, due: e.target.value })} />
+          </label>
+          <label>
+            负责人
+            <input data-testid="new-owner" value={form.owner} onChange={(e) => setForm({ ...form, owner: e.target.value })} placeholder="如 u-wang" />
+          </label>
+          <label>
+            关联合作
+            <input data-testid="new-coop-ref" value={form.cooperation_ref}
+                   onChange={(e) => setForm({ ...form, cooperation_ref: e.target.value })} placeholder="对方编号" />
+          </label>
+          <label>
+            关联环节
+            <input data-testid="new-stage-ref" value={form.stage_ref}
+                   onChange={(e) => setForm({ ...form, stage_ref: e.target.value })} placeholder="对方编号" />
+          </label>
+          <label>
+            关联物料
+            <input data-testid="new-material-ref" value={form.material_ref}
+                   onChange={(e) => setForm({ ...form, material_ref: e.target.value })} placeholder="对方编号" />
           </label>
           <button className="primary" data-testid="new-submit" onClick={createTask} disabled={!form.title}>
             新建任务

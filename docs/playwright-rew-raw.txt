@@ -1,0 +1,4 @@
+  ✓  1 tests/e2e/evt01.spec.ts:7:1 › EVT-01 全流程：AC1 改期联动 / AC2 待定场 / AC3 拖动三选 / AC4 两视图 / AC5 归档闸门 / AC6 筛选 (48.4s)
+  ✓  2 tests/e2e/rework.spec.ts:6:1 › 返工 9 条验收：建活动 / 参与组织 / 外链与开关 / 改期事件 / 下钻 / 任务字段 (18.3s)
+
+  2 passed (1.1m)

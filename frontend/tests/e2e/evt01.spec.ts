@@ -18,7 +18,8 @@ test('EVT-01 全流程：AC1 改期联动 / AC2 待定场 / AC3 拖动三选 / A
   await expect(page.getByTestId('event-table')).toBeVisible()
   await expect(page.getByTestId('row-北京')).toContainText('城市马拉松')
   await expect(page.getByTestId('date-深圳')).toContainText('日期待定')
-  await expect(page.getByTestId('overdue-北京')).toContainText('任务 0 + 模块 1')
+  // 逾期数是现算的（随当天日期变），只锁格式，不锁具体条数
+  await expect(page.getByTestId('overdue-北京')).toContainText(/任务 \d+ \+ 模块 \d+/)
   await expect(page.getByTestId('equity-深圳')).toContainText('2 项')
 
   // 待兑现权益是逐场补拉 summary 算出来的，等它落地再快照，否则会比到「…」

@@ -54,3 +54,13 @@ export const STATUS_CN: Record<string, string> = {
   archived: '已归档',
   cancelled: '已取消',
 }
+
+export const TASK_STATUS_CN: Record<string, string> = {
+  todo: '待开始',
+  doing: '进行中',
+  blocked: '阻塞',
+  done: '已完成',
+  cancelled: '已取消',
+}
+
+export const TASK_STATUSES = ['todo', 'doing', 'blocked', 'done', 'cancelled']

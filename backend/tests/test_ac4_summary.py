@@ -1,9 +1,15 @@
 """AC4：协办 / 主办两种首页视图优先内容符合范围；数字可点开看构成；待收与待交分别可点；下一步为空有提示。"""
 
-ORDERS = {
+# 角色只决定先后顺序：自己那一组排在前面，其余键仍在（含我方待收与我方待交付两个）。
+FIRST = {
     "协办": ["external_organizer", "receivable", "resources_negotiated"],
     "主办": ["registered_count", "day_schedule", "staff_gap", "deliverable"],
 }
+ALL_KEYS = [
+    "external_organizer", "receivable", "resources_negotiated",
+    "registered_count", "day_schedule", "staff_gap", "deliverable",
+    "equity_pending", "overdue_total",
+]
 
 
 def test_ac4_role_orders(client, seeded):
@@ -11,7 +17,12 @@ def test_ac4_role_orders(client, seeded):
     for key, role in (("A", "主办"), ("B", "协办")):
         s = client.get(f"/api/events/{ids[key]}/summary").json()
         assert s["our_role"] == role
-        assert [b["key"] for b in s["blocks"]] == ORDERS[role]
+        keys = [b["key"] for b in s["blocks"]]
+        assert keys[: len(FIRST[role])] == FIRST[role], f"{role} 的优先组不在最前"
+        assert set(keys) == set(ALL_KEYS), f"{role} 视图缺键：{set(ALL_KEYS) - set(keys)}"
+        # 两个角色视图都能看到并点开「我方待收」「我方待交付」
+        for k in ("receivable", "deliverable"):
+            assert client.get(f"/api/events/{ids[key]}/summary/{k}").status_code == 200
 
 
 def test_ac4_every_number_has_breakdown_that_adds_up(client, seeded):

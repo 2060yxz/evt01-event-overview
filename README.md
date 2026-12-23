@@ -73,6 +73,20 @@ cd ../frontend && npm ci && npm run dev
 | GET | `/api/events/{id}/summary` | 首页汇总（按 `our_role` 给区块顺序） |
 | GET | `/api/events/{id}/summary/{key}` | 数字下钻（`receivable`、`deliverable`、`registered_count`…） |
 
+### 4.1 返工补齐的接口（第二轮）
+
+| 接口 | 作用 | 备注 |
+| --- | --- | --- |
+| `PATCH /api/events/{id}` | 改活动（举办日期、名称、我方角色、负责人、下一步） | 日期真变了才发 `event.rescheduled`；给 `null` 即改回「日期待定」 |
+| `GET/POST /api/events/{id}/orgs`、`PATCH/DELETE …/orgs/{org_id}` | 参与组织登记（主办方、协办方、承办方、支持单位、其他） | 同活动同角色同名唯一，重名 409 `org_exists` |
+| `GET/POST /api/events/{id}/links`、`PATCH/DELETE …/links/{link_id}` | 外部链接（原飞书表格、策划案…） | 活动详情 `links` 直接返回 |
+| `GET/PATCH /api/events/{id}/module-flags` | 两个功能开关：赛事页（EVT-08 读）、宣发日历（EVT-07 读） | `read_by` 写明读取方 |
+| `POST /api/events/{id}/module-blockers`、`PATCH …/{blocker_id}` | 各模块上报/关闭阻塞项 | 「阻塞事项」的二来源之一 |
+| `GET /api/events/{id}/blockers` | 阻塞事项（`blocked` 的任务 + 模块上报） | `archive_leftovers` 是归档闸门的「未完成」口径，两者不混用 |
+| `PATCH /api/tasks/{id}` | 加 `cooperation_ref/stage_ref/material_ref`，负责人/起止/状态均可改；出参带 `status_label` 中文 | 取值为对应模块给对方的编号，不复制对方数据 |
+
+事件契约见 `docs/events-contract.md`；汇总接口的 OpenAPI 片段与口径见 `docs/api-summary-contract.md`。
+
 ## 5. 验收对照
 
 见 `docs/acceptance-index.md`：每条验收 → 接口/页面/测试文件 → 本次实跑的命令与原始输出、截图文件名。
@@ -85,7 +99,7 @@ cd ../frontend && npm ci && npm run dev
 - 权限按 EVT-09 约定用桩（请求头 `X-Stub-User`），EVT-09 交付后替换 middleware 一处。
 - 演示数据全部虚构。
 
-## 7. 截图与录屏索引（AC7）
+## 7. 截图与录屏索引（AC7 / 返工证据）
 
 截图与录屏均由 `frontend/tests/e2e/evt01.spec.ts` 在真实运行中自动落盘到 `docs/shots/`，
 viewport 1600×1000（fullPage 时高度随内容），非人工摆拍。其中 `ac01-总表改期前后对照.png` 与 `ac04-首页两视图.png` 由 ImageMagick montage 把两张原图并排拼接（仅拼接，未改像素），便于一图看对比。
@@ -105,6 +119,16 @@ viewport 1600×1000（fullPage 时高度随内容），非人工摆拍。其中 
 | `docs/shots/ac04-首页两视图.png` | AC4 | 左右拼接：左 北京（主办）优先看报名数→当日排期→到岗缺口→我方待交付；右 上海（协办）优先看外部主办方→我方待收→已谈资源，明细合计与总数一致 |
 | `docs/shots/demo.webm` | AC1→AC6 | 全流程录屏（约 45 秒，webm，浏览器可直接播放） |
 
+返工 9 条的界面证据（`tests/e2e/rework.spec.ts`，与上表逐条对应）：
+
+| 截图 | 对应返工条 |
+| --- | --- |
+| `docs/shots/rew01-新建待定活动.png` | 1 新建入口与「日期待定」草稿 |
+| `docs/shots/rew02-参与组织与链接与开关.png` | 2 参与组织；3 外链与两个开关 |
+| `docs/shots/rew03-改期与改回待定.png` | 4 活动改期发 `event.rescheduled`、改回待定 |
+| `docs/shots/rew04-待收明细下钻.png` | 5 待收/待交/权益/逾期逐个数可点开，分项合计一致 |
+| `docs/shots/rew05-任务表字段.png` | 7 关联编号；8 负责人/状态行内可改、状态列中文 |
+
 ## 8. 验证原始输出
 
 | 文件 | 内容 |
@@ -115,3 +139,20 @@ viewport 1600×1000（fullPage 时高度随内容），非人工摆拍。其中 
 | `docs/playwright-raw.txt` | `npx playwright test` 全文 |
 | `docs/curl-raw.txt` | 打活服务的 `curl /api/events` 与 `/healthz` 原文 |
 | `docs/versions-raw.txt` | 版本串（Python / Node / npm / PostgreSQL） |
+
+
+## 9. 第一轮返工对照（订单 4563 反馈 9 条）
+
+| # | 反馈要点 | 落点 | 复验 |
+| --- | --- | --- | --- |
+| 1 | 活动总表无新建入口；日期要先填「待定」建草稿 | `frontend/src/pages/EventList.tsx` 新建面板（活动名/我方角色/负责人必填、城市可空、日期可空）；`POST /api/events` 收 `scheduled_date=null` | `docs/rew-curl-raw.txt` §1 |
+| 2 | 一场活动要登记多个参与组织，各视图共用同一活动编号 | `event_org` 表 + `/orgs` 四件套；首页「参与组织」面板；总表/任务表/甘特仍只认 `event_id` | §2、`backend/tests/test_ac7_rework.py::test_event_orgs_crud_and_share_one_event_id` |
+| 3 | 外部链接与「赛事页」「宣发日历」两开关要能编辑并返回 | `/links` 四件套 + `/module-flags` 读写；活动详情带 `links`、`module_flags` | §3 |
+| 4 | 活动改举办日期要发事件；任务改期不能占用同名事件 | `PATCH /api/events/{id}` → `event.rescheduled`（带 old/new）；任务改期改发 `task.rescheduled` | §4、`test_event_reschedule_emits_event_rescheduled_and_task_reschedule_is_separate` |
+| 5 | 每个数字可点开看组成；待收与待交分别可点；权益与逾期也要能点；角色只决定先后顺序 | `summary` 9 个区块全返回、`role_order` 只调顺序；`/summary/{key}` 对 `receivable/deliverable/equity_pending/overdue_total` 全可下钻 | §5、`test_summary_drilldown_receivable_deliverable_equity_overdue`、`test_ac4_role_orders` |
+| 6 | 阻塞事项口径应为「阻塞状态的任务 + 各模块上报」 | `service.list_blockers` 改为该口径；归档闸门改用 `list_archive_leftovers` | §6、`test_blockers_scope_is_blocked_tasks_plus_module_reports` |
+| 7 | 任务要能关联合作/环节/物料 | `task.cooperation_ref/stage_ref/material_ref` + 建任务表单三格 | §7 |
+| 8 | 任务负责人、开始时间、状态要能改，状态列中文 | 任务表行内可改 `owner_id/status/start_at`；`TASK_STATUS_LABELS` 出中文 `status_label` | §7、`test_task_fields_owner_dates_status_and_refs` |
+| 9 | 首页汇总缺 OpenAPI 片段与事件字段说明 | `docs/api-summary-contract.md`（YAML 片段 + 口径 + 复跑）、`docs/events-contract.md`（三类事件字段与订阅方） | 两文件内复跑命令 |
+
+复跑：`docs/rew-curl-raw.txt` 的生成命令可直接重放（起 8099 端口的 API 后逐段执行）。

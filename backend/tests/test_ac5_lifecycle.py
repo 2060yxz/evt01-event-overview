@@ -25,11 +25,13 @@ def test_ac5_full_lifecycle_and_archive_gate(client, seeded):
     detail = r.json()["detail"]
     assert detail["code"] == "archive_blocked"
     assert len(detail["items"]) >= 1
-    blockers = client.get(f"/api/events/{eid}/blockers").json()["items"]
-    assert len(blockers) == len(detail["items"])
+    # 归档闸门用「遗留项」口径，与「阻塞事项」是两个口径
+    body = client.get(f"/api/events/{eid}/blockers").json()
+    leftovers = body["archive_leftovers"]["items"]
+    assert len(leftovers) == len(detail["items"])
 
     # 逐条关闭
-    for b in blockers:
+    for b in leftovers:
         rr = client.patch(f"/api/tasks/{b['task_id']}", json={"status": "cancelled"})
         assert rr.status_code == 200
 

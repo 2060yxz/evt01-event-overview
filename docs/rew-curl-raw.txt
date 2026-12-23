@@ -1,0 +1,41 @@
+# 返工验收实跑（本机 uvicorn 127.0.0.1:8099，2026-12-23T14:30:51Z）
+
+## 1 建活动：日期先填「待定」
+{"id":"98d48d4a-5fbb-45ad-8f44-89c70b235a29","name":"年度答谢会","city":"北京","our_role":"主办","owner_id":"u-wang","scheduled_date":null,"status":"draft","cancel_reason":null,"next_step":null,"timezone":"Asia/Shanghai","created_at":"2026-12-23T22:30:51.357152+08:00","updated_at":"2026-12-23T22:30:51.357152+08:00"}
+HTTP 201
+新活动 id=98d48d4a-5fbb-45ad-8f44-89c70b235a29
+
+## 2 参与组织（同一次活动可登记多个）
+{"id":"1630a15f-9a8c-43d3-81c9-9f6cf786cd26","org":{"id":"1630a15f-9a8c-43d3-81c9-9f6cf786cd26","name":"市体育局","org_role":"主办方","contact":null,"note":null,"updated_at":"2026-12-23T22:30:51.404236+08:00"},"event_id":"98d48d4a-5fbb-45ad-8f44-89c70b235a29"}
+HTTP 201
+{"id":"49520d13-4320-4e6b-bceb-ce68f3cb0705","org":{"id":"49520d13-4320-4e6b-bceb-ce68f3cb0705","name":"赛事运营公司","org_role":"承办方","contact":"李经理","note":null,"updated_at":"2026-12-23T22:30:51.422406+08:00"},"event_id":"98d48d4a-5fbb-45ad-8f44-89c70b235a29"}
+HTTP 201
+{"id":"a90d1596-3431-46b9-9e9f-296a3fcf3ddf","org":{"id":"a90d1596-3431-46b9-9e9f-296a3fcf3ddf","name":"裁判组","org_role":"支持单位","contact":null,"note":null,"updated_at":"2026-12-23T22:30:51.437846+08:00"},"event_id":"98d48d4a-5fbb-45ad-8f44-89c70b235a29"}
+HTTP 201
+{"count":3,"items":[{"id":"1630a15f-9a8c-43d3-81c9-9f6cf786cd26","name":"市体育局","org_role":"主办方","contact":null,"note":null,"updated_at":"2026-12-23T22:30:51.404236+08:00"},{"id":"49520d13-4320-4e6b-bceb-ce68f3cb0705","name":"赛事运营公司","org_role":"承办方","contact":"李经理","note":null,"updated_at":"2026-12-23T22:30:51.422406+08:00"},{"id":"a90d1596-3431-46b9-9e9f-296a3fcf3ddf","name":"裁判组","org_role":"支持单位","contact":null,"note":null,"updated_at":"2026-12-23T22:30:51.437846+08:00"}]}
+
+## 3 外部链接 + 两个开关
+{"id":"cdc52bcc-d676-4aa2-a9ac-707754ea677d","link":{"id":"cdc52bcc-d676-4aa2-a9ac-707754ea677d","kind":"原飞书表格","title":"答谢会进度表","url":"https://example.com/sheet/x"},"event_id":"98d48d4a-5fbb-45ad-8f44-89c70b235a29"}
+HTTP 201
+{"competition_page":true,"promo_calendar":true,"updated_at":"2026-12-23T22:30:51.482247+08:00","read_by":["EVT-08","EVT-07"]}
+
+## 4 活动改期发 event.rescheduled（任务改期是 task.rescheduled）
+{"rescheduled": {"changed": true, "old_scheduled_date": null, "scheduled_date": "2027-02-02"}, "scheduled_date": "2027-02-02"}
+{"rescheduled": {"changed": true, "old_scheduled_date": "2027-02-02", "scheduled_date": null}, "scheduled_date": null}
+['event.rescheduled', 'event.rescheduled']
+
+## 5 首页汇总：两种角色都含待收/待交，且都能下钻
+主办 ['registered_count', 'day_schedule', 'staff_gap', 'deliverable', 'external_organizer', 'receivable', 'resources_negotiated', 'equity_pending', 'overdue_total']
+协办 ['external_organizer', 'receivable', 'resources_negotiated', 'registered_count', 'day_schedule', 'staff_gap', 'deliverable', 'equity_pending', 'overdue_total']
+receivable: 85000 85000 一致
+deliverable: 3 3 一致
+equity_pending: 4 4 一致
+overdue_total: 4 4 一致
+
+## 6 阻塞事项 = 状态阻塞的任务 + 各模块上报；归档遗留另算
+scope blocked_tasks_and_module_blockers
+[('module', '安保方案未批'), ('module', '主视觉第二稿待客户确认')]
+archive_leftovers 3
+
+## 7/8 任务：关联编号 + 负责人/起止/状态可改，状态列中文
+{'owner_id': 'u-zhao', 'status': 'blocked', 'status_label': '阻塞', 'cooperation_ref': 'COOP-7', 'stage_ref': 'STAGE-2', 'material_ref': 'MAT-31'}

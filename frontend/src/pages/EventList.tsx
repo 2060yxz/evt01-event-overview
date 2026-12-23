@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { get, prettyDate, STATUS_CN } from '../api'
+import { errorText, get, prettyDate, send, STATUS_CN } from '../api'
 
 type Item = {
   id: string
@@ -27,6 +27,8 @@ export default function EventList({ nav }: { nav: (h: string) => void }) {
   const [owner, setOwner] = useState('')
   const [from, setFrom] = useState('')
   const [to, setTo] = useState('')
+  const [msg, setMsg] = useState('')
+  const [form, setForm] = useState({ name: '', our_role: '主办', owner_id: '', city: '', scheduled_date: '' })
 
   const query = useMemo(() => {
     const p = new URLSearchParams()
@@ -66,6 +68,39 @@ export default function EventList({ nav }: { nav: (h: string) => void }) {
       alive = false
     }
   }, [query])
+
+  const createEvent = async () => {
+    setError('')
+    setMsg('')
+    if (!form.name.trim() || !form.owner_id.trim()) {
+      setError('活动名与我方角色、负责人为必填')
+      return
+    }
+    const body: any = {
+      name: form.name.trim(),
+      our_role: form.our_role,
+      owner_id: form.owner_id.trim(),
+      city: form.city.trim() || '待定',
+      scheduled_date: form.scheduled_date ? form.scheduled_date : null,
+    }
+    const r = await send('POST', '/api/events', body)
+    if (!r.ok) {
+      setError(errorText(r.body))
+      return
+    }
+    const id = r.body.id
+    setForm({ name: '', our_role: '主办', owner_id: '', city: '', scheduled_date: '' })
+    await get(`/api/events`).then((d) => {
+      setItems(d.items)
+      setCities(Array.from(new Set<string>(d.items.map((i: Item) => i.city))))
+    })
+    setMsg(
+      body.scheduled_date
+        ? `已建活动：${body.name}（举办日 ${body.scheduled_date}），点活动名进入单场首页`
+        : `已按「日期待定」建草稿：${body.name}，可直接建任务与登记参与组织`,
+    )
+    nav(`#/events/${id}`)
+  }
 
   return (
     <>
@@ -126,6 +161,43 @@ export default function EventList({ nav }: { nav: (h: string) => void }) {
       </div>
 
       {error && <div className="banner err">{error}</div>}
+      {msg && <div className="banner" data-testid="banner">{msg}</div>}
+
+      <div className="panel" data-testid="create-event">
+        <h2>新建活动</h2>
+        <div className="filters">
+          <label>
+            活动名
+            <input data-testid="new-event-name" value={form.name}
+                   onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder="必填" />
+          </label>
+          <label>
+            我方角色
+            <select data-testid="new-event-role" value={form.our_role}
+                    onChange={(e) => setForm({ ...form, our_role: e.target.value })}>
+              <option value="主办">主办</option>
+              <option value="协办">协办</option>
+            </select>
+          </label>
+          <label>
+            负责人
+            <input data-testid="new-event-owner" value={form.owner_id}
+                   onChange={(e) => setForm({ ...form, owner_id: e.target.value })} placeholder="必填，如 u-wang" />
+          </label>
+          <label>
+            城市
+            <input data-testid="new-event-city" value={form.city}
+                   onChange={(e) => setForm({ ...form, city: e.target.value })} placeholder="可留空" />
+          </label>
+          <label>
+            举办日期
+            <input data-testid="new-event-date" type="date" value={form.scheduled_date}
+                   onChange={(e) => setForm({ ...form, scheduled_date: e.target.value })} />
+          </label>
+          <button data-testid="new-event-submit" onClick={createEvent}>建草稿</button>
+          <span className="sub">日期可以留空＝先按「日期待定」建草稿，之后再补或改期。</span>
+        </div>
+      </div>
 
       <div className="panel" style={{ padding: 0 }}>
         <table className="grid" data-testid="event-table">

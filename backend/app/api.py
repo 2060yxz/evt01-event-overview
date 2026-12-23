@@ -8,12 +8,15 @@ from sqlalchemy.orm import Session
 from . import service
 from .db import get_db
 from .models import (
+    TASK_STATUS_LABELS,
     CooperationStub,
     Event,
     EventLink,
     EventModuleFlag,
+    EventOrg,
     EventOutbox,
     EventTransitionLog,
+    ModuleBlocker,
     ModuleStatStub,
     Receipt,
     Task,
@@ -22,8 +25,15 @@ from .models import (
 from .schemas import (
     DependencyCreate,
     EventCreate,
+    EventLinkCreate,
+    EventLinkPatch,
+    EventOrgCreate,
+    EventOrgPatch,
+    EventPatch,
     EventRead,
     EventStatusChange,
+    ModuleBlockerCreate,
+    ModuleFlagPatch,
     RescheduleApply,
     ReschedulePreview,
     TaskCreate,
@@ -126,6 +136,9 @@ def list_events(
 def get_event(event_id: UUID, db: Session = Depends(get_db)):
     ev = _event_or_404(db, event_id)
     ntd = service.next_to_do(db, ev.id)
+    flags = db.scalars(
+        select(EventModuleFlag).where(EventModuleFlag.event_id == ev.id, EventModuleFlag.deleted_at.is_(None))
+    ).first()
     return {
         "event": EventRead.model_validate(ev).model_dump(mode="json"),
         "next_to_do": None if ntd is None else {
@@ -133,7 +146,9 @@ def get_event(event_id: UUID, db: Session = Depends(get_db)):
             "due_at": ntd.due_at.isoformat() if ntd.due_at else None,
         },
         "overdue": service.overdue_total(db, ev.id),
-        "links": [{"kind": l.kind, "title": l.title, "url": l.url} for l in ev.links],
+        "links": _link_payloads(db, ev.id),
+        "orgs": _org_payloads(db, ev.id),
+        "module_flags": _flags_payload(flags),
     }
 
 
@@ -155,9 +170,17 @@ def cancel(event_id: UUID, payload: dict, db: Session = Depends(get_db)):
 
 @router.get("/events/{event_id}/blockers")
 def blockers(event_id: UUID, db: Session = Depends(get_db)):
+    """阻塞事项与归档遗留是两个口径，分两个键返回。"""
     _event_or_404(db, event_id)
     items = service.list_blockers(db, event_id)
-    return {"count": len(items), "items": items}
+    leftovers = service.list_archive_leftovers(db, event_id)
+    return {
+        "count": len(items),
+        "items": items,
+        # 状态为阻塞的任务 + 各模块上报的阻塞项
+        "scope": "blocked_tasks_and_module_blockers",
+        "archive_leftovers": {"count": len(leftovers), "items": leftovers},
+    }
 
 
 @router.get("/events/{event_id}/events")
@@ -200,6 +223,208 @@ def transition_log(event_id: UUID, db: Session = Depends(get_db)):
     ]}
 
 
+def _link_payloads(db: Session, event_id) -> list[dict]:
+    rows = db.scalars(
+        select(EventLink).where(EventLink.event_id == event_id, EventLink.deleted_at.is_(None))
+        .order_by(EventLink.created_at)
+    ).all()
+    return [{"id": str(l.id), "kind": l.kind, "title": l.title, "url": l.url,
+             "updated_at": l.updated_at.isoformat()} for l in rows]
+
+
+def _org_payloads(db: Session, event_id) -> list[dict]:
+    rows = db.scalars(
+        select(EventOrg).where(EventOrg.event_id == event_id, EventOrg.deleted_at.is_(None))
+        .order_by(EventOrg.created_at)
+    ).all()
+    return [{"id": str(o.id), "name": o.name, "org_role": o.org_role, "contact": o.contact,
+             "note": o.note, "updated_at": o.updated_at.isoformat()} for o in rows]
+
+
+def _flags_payload(flag: EventModuleFlag | None) -> dict:
+    return {
+        "competition_page": bool(flag.competition_page) if flag is not None else False,
+        "promo_calendar": bool(flag.promo_calendar) if flag is not None else False,
+        "updated_at": flag.updated_at.isoformat() if flag is not None else None,
+        "read_by": ["EVT-08", "EVT-07"],
+    }
+
+
+def _flag_row(db: Session, event_id) -> EventModuleFlag:
+    flag = db.scalars(
+        select(EventModuleFlag).where(EventModuleFlag.event_id == event_id, EventModuleFlag.deleted_at.is_(None))
+    ).first()
+    if flag is None:
+        flag = EventModuleFlag(event_id=event_id, competition_page=False, promo_calendar=False)
+        db.add(flag)
+        db.flush()
+    return flag
+
+
+@router.patch("/events/{event_id}")
+def patch_event(event_id: UUID, payload: EventPatch, db: Session = Depends(get_db)):
+    """改活动本身：举办日期、名称、我方角色、负责人、下一步。
+
+    举办日期变化会发 event.rescheduled（供 EVT-02、EVT-07、EVT-09 订阅）；
+    任务改期发的是 task.rescheduled，两者不是同一个事件。
+    """
+    ev = _event_or_404(db, event_id)
+    _writable(ev)
+    data = payload.model_dump(exclude_unset=True, exclude={"operator"})
+    rescheduled = None
+    if "scheduled_date" in data:
+        rescheduled = service.reschedule_event(db, ev, data.pop("scheduled_date"), payload.operator)
+    for field, value in data.items():
+        if value is not None:
+            setattr(ev, field, value)
+    db.commit()
+    db.refresh(ev)
+    return {
+        "id": str(ev.id),
+        "event": EventRead.model_validate(ev).model_dump(mode="json"),
+        "rescheduled": rescheduled,
+        "module_flags": _flags_payload(_flag_row(db, ev.id)),
+    }
+
+
+@router.get("/events/{event_id}/orgs")
+def list_orgs(event_id: UUID, db: Session = Depends(get_db)):
+    _event_or_404(db, event_id)
+    items = _org_payloads(db, event_id)
+    return {"count": len(items), "items": items}
+
+
+@router.post("/events/{event_id}/orgs", status_code=201)
+def create_org(event_id: UUID, payload: EventOrgCreate, db: Session = Depends(get_db)):
+    ev = _event_or_404(db, event_id)
+    _writable(ev)
+    dup = db.scalars(
+        select(EventOrg).where(
+            EventOrg.event_id == event_id, EventOrg.name == payload.name,
+            EventOrg.org_role == payload.org_role, EventOrg.deleted_at.is_(None),
+        )
+    ).first()
+    if dup is not None:
+        raise HTTPException(409, detail={"code": "org_exists", "org_id": str(dup.id)})
+    org = EventOrg(event_id=event_id, created_by="stub-user", **payload.model_dump())
+    db.add(org)
+    db.commit()
+    db.refresh(org)
+    return {"id": str(org.id), "org": _org_payloads(db, event_id)[-1], "event_id": str(event_id)}
+
+
+@router.patch("/events/{event_id}/orgs/{org_id}")
+def patch_org(event_id: UUID, org_id: UUID, payload: EventOrgPatch, db: Session = Depends(get_db)):
+    ev = _event_or_404(db, event_id)
+    _writable(ev)
+    org = db.get(EventOrg, org_id)
+    if org is None or org.deleted_at is not None or org.event_id != event_id:
+        raise HTTPException(404, detail={"code": "org_not_found", "org_id": str(org_id)})
+    for field, value in payload.model_dump(exclude_unset=True).items():
+        setattr(org, field, value)
+    db.commit()
+    return {"id": str(org.id), "orgs": _org_payloads(db, event_id)}
+
+
+@router.delete("/events/{event_id}/orgs/{org_id}")
+def delete_org(event_id: UUID, org_id: UUID, db: Session = Depends(get_db)):
+    ev = _event_or_404(db, event_id)
+    _writable(ev)
+    org = db.get(EventOrg, org_id)
+    if org is None or org.deleted_at is not None or org.event_id != event_id:
+        raise HTTPException(404, detail={"code": "org_not_found", "org_id": str(org_id)})
+    org.deleted_at = service.now_utc()
+    db.commit()
+    return {"deleted": str(org_id), "orgs": _org_payloads(db, event_id)}
+
+
+@router.get("/events/{event_id}/links")
+def list_links(event_id: UUID, db: Session = Depends(get_db)):
+    _event_or_404(db, event_id)
+    items = _link_payloads(db, event_id)
+    return {"count": len(items), "items": items}
+
+
+@router.post("/events/{event_id}/links", status_code=201)
+def create_link(event_id: UUID, payload: EventLinkCreate, db: Session = Depends(get_db)):
+    ev = _event_or_404(db, event_id)
+    _writable(ev)
+    link = EventLink(event_id=event_id, created_by="stub-user", **payload.model_dump())
+    db.add(link)
+    db.commit()
+    db.refresh(link)
+    return {"id": str(link.id), "link": {"id": str(link.id), **payload.model_dump()}, "event_id": str(event_id)}
+
+
+@router.patch("/events/{event_id}/links/{link_id}")
+def patch_link(event_id: UUID, link_id: UUID, payload: EventLinkPatch, db: Session = Depends(get_db)):
+    ev = _event_or_404(db, event_id)
+    _writable(ev)
+    link = db.get(EventLink, link_id)
+    if link is None or link.deleted_at is not None or link.event_id != event_id:
+        raise HTTPException(404, detail={"code": "link_not_found", "link_id": str(link_id)})
+    for field, value in payload.model_dump(exclude_unset=True).items():
+        setattr(link, field, value)
+    db.commit()
+    return {"id": str(link.id), "links": _link_payloads(db, event_id)}
+
+
+@router.delete("/events/{event_id}/links/{link_id}")
+def delete_link(event_id: UUID, link_id: UUID, db: Session = Depends(get_db)):
+    ev = _event_or_404(db, event_id)
+    _writable(ev)
+    link = db.get(EventLink, link_id)
+    if link is None or link.deleted_at is not None or link.event_id != event_id:
+        raise HTTPException(404, detail={"code": "link_not_found", "link_id": str(link_id)})
+    link.deleted_at = service.now_utc()
+    db.commit()
+    return {"deleted": str(link_id), "links": _link_payloads(db, event_id)}
+
+
+@router.get("/events/{event_id}/module-flags")
+def get_module_flags(event_id: UUID, db: Session = Depends(get_db)):
+    _event_or_404(db, event_id)
+    return _flags_payload(_flag_row(db, event_id))
+
+
+@router.patch("/events/{event_id}/module-flags")
+def patch_module_flags(event_id: UUID, payload: ModuleFlagPatch, db: Session = Depends(get_db)):
+    """两个功能开关：赛事页（EVT-08 读）、宣发日历（EVT-07 读）。"""
+    ev = _event_or_404(db, event_id)
+    _writable(ev)
+    flag = _flag_row(db, event_id)
+    for field, value in payload.model_dump(exclude_unset=True, exclude={"operator"}).items():
+        setattr(flag, field, value)
+    flag.updated_at = service.now_utc()
+    db.commit()
+    db.refresh(flag)
+    return _flags_payload(flag)
+
+
+@router.post("/events/{event_id}/module-blockers", status_code=201)
+def create_module_blocker(event_id: UUID, payload: ModuleBlockerCreate, db: Session = Depends(get_db)):
+    ev = _event_or_404(db, event_id)
+    _writable(ev)
+    row = ModuleBlocker(event_id=event_id, created_by="stub-user", **payload.model_dump())
+    db.add(row)
+    db.commit()
+    db.refresh(row)
+    return {"id": str(row.id), "module": row.module, "title": row.title,
+            "reported_at": row.reported_at.isoformat()}
+
+
+@router.patch("/events/{event_id}/module-blockers/{blocker_id}")
+def resolve_module_blocker(event_id: UUID, blocker_id: UUID, db: Session = Depends(get_db)):
+    ev = _event_or_404(db, event_id)
+    _writable(ev)
+    row = db.get(ModuleBlocker, blocker_id)
+    if row is None or row.event_id != event_id:
+        raise HTTPException(404, detail={"code": "blocker_not_found", "blocker_id": str(blocker_id)})
+    row.resolved_at = service.now_utc()
+    db.commit()
+    return {"resolved": str(blocker_id), "blockers": service.list_blockers(db, event_id)}
+
+
 # ---------- 任务 ----------
 def _task_payload(t: Task) -> dict:
     return {
@@ -207,11 +432,13 @@ def _task_payload(t: Task) -> dict:
         "start_at": t.start_at.isoformat() if t.start_at else None,
         "due_at": t.due_at.isoformat() if t.due_at else None,
         "owner_id": t.owner_id, "is_follow_up": t.is_follow_up,
+        "cooperation_ref": t.cooperation_ref, "stage_ref": t.stage_ref, "material_ref": t.material_ref,
+        "status_label": TASK_STATUS_LABELS.get(t.status, t.status),
         "updated_at": t.updated_at.isoformat(),
     }
 
 
-@router.post("/events/{event_id}/tasks", response_model=TaskRead, status_code=201)
+@router.post("/events/{event_id}/tasks", status_code=201)
 def create_task(event_id: UUID, payload: TaskCreate, db: Session = Depends(get_db)):
     ev = _event_or_404(db, event_id)
     _writable(ev)
@@ -225,10 +452,10 @@ def create_task(event_id: UUID, payload: TaskCreate, db: Session = Depends(get_d
                      {"event_id": str(event_id), "task_id": str(t.id), "owner_id": t.owner_id})
     db.commit()
     db.refresh(t)
-    return t
+    return _task_payload(t)
 
 
-@router.post("/tasks", response_model=TaskRead, status_code=201)
+@router.post("/tasks", status_code=201)
 def create_task_flat(payload: TaskCreate, db: Session = Depends(get_db)):
     if payload.event_id is None:
         raise HTTPException(422, detail={"code": "event_id_required"})
@@ -271,7 +498,7 @@ def gantt(event_id: UUID, db: Session = Depends(get_db)):
     }
 
 
-@router.patch("/tasks/{task_id}", response_model=TaskRead)
+@router.patch("/tasks/{task_id}")
 def patch_task(task_id: UUID, payload: TaskPatch, db: Session = Depends(get_db)):
     t = _task_or_404(db, task_id)
     ev = _event_or_404(db, t.event_id)
@@ -280,7 +507,7 @@ def patch_task(task_id: UUID, payload: TaskPatch, db: Session = Depends(get_db))
         setattr(t, field, value)
     db.commit()
     db.refresh(t)
-    return t
+    return _task_payload(t)
 
 
 @router.post("/events/{event_id}/dependencies", status_code=201)
