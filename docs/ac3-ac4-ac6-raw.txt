@@ -1,0 +1,34 @@
+# AC3 / AC4 / AC6 专项用例原始输出（逐条 PASSED）
+# 生成时间：2026-12-23T17:31:13Z  环境：PostgreSQL 16.2 / Python 3.11.16 / 本机 uv run --python 3.11
+# 复跑命令（仓库根执行）：
+#   export DATABASE_URL="$(cat .pg_uri)"   # 由 scripts/pg_up.py + scripts/make_db.py 生成
+#   cd backend && python -m pytest -v tests/test_ac3_reschedule.py tests/test_ac4_summary.py tests/test_ac6_filter_overdue.py
+# 全量复跑：bash scripts/verify.sh  → pytest -q = 25 passed
+
+$ cd backend && python -m pytest -v tests/test_ac3_reschedule.py tests/test_ac4_summary.py tests/test_ac6_filter_overdue.py
+============================= test session starts ==============================
+platform linux -- Python 3.11.16, pytest-9.2.0, pluggy-1.7.0 -- /home/rakazo/work/4563-rework/backend/../.venv/bin/python
+cachedir: .pytest_cache
+rootdir: /home/rakazo/work/4563-rework
+configfile: pyproject.toml
+plugins: anyio-4.16.0, platformdirs-4.14.10
+collecting ... collected 10 items
+tests/test_ac3_reschedule.py::test_ac3_preview_lists_downstream_only PASSED [ 10%]
+tests/test_ac3_reschedule.py::test_ac3_cascade_moves_whole_chain PASSED  [ 20%]
+tests/test_ac3_reschedule.py::test_ac3_only_current_keeps_successors_and_flags_them PASSED [ 30%]
+tests/test_ac3_reschedule.py::test_ac3_cancel_path_makes_no_write PASSED [ 40%]
+tests/test_ac4_summary.py::test_ac4_role_orders PASSED                   [ 50%]
+tests/test_ac4_summary.py::test_ac4_every_number_has_breakdown_that_adds_up PASSED [ 60%]
+tests/test_ac4_summary.py::test_ac4_receivable_and_deliverable_open_separately PASSED [ 70%]
+tests/test_ac4_summary.py::test_ac4_unconnected_module_is_not_counted_as_zero PASSED [ 80%]
+tests/test_ac6_filter_overdue.py::test_ac6_filters PASSED                [ 90%]
+tests/test_ac6_filter_overdue.py::test_ac6_overdue_is_tasks_plus_module_reports PASSED [100%]
+=============================== warnings summary ===============================
+../.venv/lib/python3.11/site-packages/platformdirs/api.py:441
+  /home/rakazo/work/4563-rework/.venv/lib/python3.11/site-packages/platformdirs/api.py:441: RuntimeDirWarning: XDG_RUNTIME_DIR is not set, falling back to /tmp/runtime-1000
+    return Path(self.user_runtime_dir)
+../.venv/lib/python3.11/site-packages/fastapi/testclient.py:1
+  /home/rakazo/work/4563-rework/.venv/lib/python3.11/site-packages/fastapi/testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.
+    from starlette.testclient import TestClient as TestClient  # noqa
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+======================== 10 passed, 2 warnings in 1.24s ========================
