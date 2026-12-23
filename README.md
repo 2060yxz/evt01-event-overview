@@ -155,6 +155,9 @@ viewport 1600×1000（fullPage 时高度随内容），非人工摆拍。其中 
 | `docs/playwright-rew-raw.txt` | 返工后两条 e2e（evt01.spec.ts + rework.spec.ts），2 passed |
 | `docs/curl-raw.txt` | 打活服务的 `curl /api/events` 与 `/healthz` 原文 |
 | `docs/versions-raw.txt` | 版本串（Python / Node / npm / PostgreSQL） |
+| `docs/pytest-rew-raw.txt` | 返工时点（2026-12-23）`pytest -q` 汇总输出，25 passed |
+| `docs/ac3-ac4-ac6-raw.txt` | AC3/AC4/AC6 三个测试文件逐条 PASSED 回显（`pytest -v`，10 条） |
+| `docs/verify-independent-2026-12-13.md` | 2026-12-13 第三方环境独立复验记录（首版 18 条时点，含 12-24 时点补注） |
 
 
 ## 9. 第一轮返工对照（订单 4563 反馈 9 条）

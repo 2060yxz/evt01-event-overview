@@ -8,9 +8,9 @@
 $ cd backend && export DATABASE_URL="$(cat ../.pg_uri)"   # 由 scripts/pg_up.py + scripts/make_db.py 生成
 $ uv run --python 3.11 pytest -v
 ============================= test session starts ==============================
-platform linux -- Python 3.11.16, pytest-9.2.0, pluggy-1.7.0 -- /home/rakazo/clawhunt/4563/repo/.venv/bin/python
+platform linux -- Python 3.11.16, pytest-9.2.0, pluggy-1.7.0 -- <repo>/.venv/bin/python
 cachedir: .pytest_cache
-rootdir: /home/rakazo/work/4563-rework
+rootdir: <repo>
 configfile: pyproject.toml
 plugins: anyio-4.16.0, platformdirs-4.14.10
 collecting ... collected 25 items
@@ -42,12 +42,12 @@ tests/test_ac7_rework.py::test_summary_drilldown_receivable_deliverable_equity_o
 tests/test_ac7_rework.py::test_task_fields_owner_dates_status_and_refs PASSED [100%]
 
 =============================== warnings summary ===============================
-../../../clawhunt/4563/repo/.venv/lib/python3.11/site-packages/platformdirs/api.py:441
-  /home/rakazo/clawhunt/4563/repo/.venv/lib/python3.11/site-packages/platformdirs/api.py:441: RuntimeDirWarning: XDG_RUNTIME_DIR is not set, falling back to /tmp/runtime-1000
+<repo>/.venv/lib/python3.11/site-packages/platformdirs/api.py:441
+  <repo>/.venv/lib/python3.11/site-packages/platformdirs/api.py:441: RuntimeDirWarning: XDG_RUNTIME_DIR is not set, falling back to /tmp/runtime-1000
     return Path(self.user_runtime_dir)
 
-../../../clawhunt/4563/repo/.venv/lib/python3.11/site-packages/fastapi/testclient.py:1
-  /home/rakazo/clawhunt/4563/repo/.venv/lib/python3.11/site-packages/fastapi/testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.
+<repo>/.venv/lib/python3.11/site-packages/fastapi/testclient.py:1
+  <repo>/.venv/lib/python3.11/site-packages/fastapi/testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.
     from starlette.testclient import TestClient as TestClient  # noqa
 
 -- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
@@ -66,4 +66,4 @@ tests/test_ac7_rework.py::test_task_fields_owner_dates_status_and_refs PASSED [1
 | AC4 协办/主办两套首页顺序；数字可下钻；待收/待交分别可点；下一步为空有提示 | `GET /api/events/{id}/summary`、`/summary/{key}` | `test_ac4_*`（4 条） | 4 passed；两种角色顺序按 `role_order`；每个数字 breakdown 求和等于总数；未接入模块不按 0 计 |
 | AC5 阶段流转、取消须填原因并发事件、遗留未清不能归档、逐条处理后归档发事件 | `/status`、`/cancel`、`/blockers`、`/receipts`、`/transition-log` | `test_ac5_*`（3 条） | 3 passed；归档被 409 拦并列条目；关闭后归档成功，`event.archived` + 3 个 receipt + 日志含操作人与时间 |
 | AC6 总表四维筛选；逾期 = 任务侧 + 模块上报 | `GET /api/events` 筛选参数 | `test_ac6_*`（2 条） | 2 passed；城市/角色/负责人/时间四组集合断言；4 逾期任务 + 2 + 3 = 9，未接入模块不计入 |
-| AC7 关键页面截图或录屏 | 总表 / 单场首页（两视图）/ 任务表 / 甘特图 / 归档闸门 | `frontend/tests/e2e/evt01.spec.ts`（自动落盘） | 16 张 PNG（含 2 张并排拼接）+ 1 段 webm，实跑 `1 passed (47.7s)`；文件名：ac01-总表改期前/后/甘特同步、ac01-总表改期前后对照、ac02-待定场任务与合作进展、ac03-拖动三选对话框、ac04-主办/协办首页与数字下钻、ac04-首页两视图、ac05-归档闸门409与逐条处理、ac06-筛选与逾期口径、rew01-新建待定活动、rew02-参与组织与链接与开关、rew03-改期与改回待定、rew04-待收明细下钻、rew05-任务表字段、demo.webm；逐张对应见 README §7（返工 9 条截图对应见 README §9） |
+| AC7 关键页面截图或录屏 | 总表 / 单场首页（两视图）/ 任务表 / 甘特图 / 归档闸门 | `frontend/tests/e2e/evt01.spec.ts`（自动落盘） | 16 张 PNG（含 2 张并排拼接）+ 1 段 webm，首版实跑 1 passed (47.7s)；返工后两条 spec 2 passed (1.1m)，见 docs/playwright-rew-raw.txt；文件名：ac01-总表改期前/后/甘特同步、ac01-总表改期前后对照、ac02-待定场任务与合作进展、ac03-拖动三选对话框、ac04-主办/协办首页与数字下钻、ac04-首页两视图、ac05-归档闸门409与逐条处理、ac06-筛选与逾期口径、rew01-新建待定活动、rew02-参与组织与链接与开关、rew03-改期与改回待定、rew04-待收明细下钻、rew05-任务表字段、demo.webm；逐张对应见 README §7（返工 9 条截图对应见 README §9） |
