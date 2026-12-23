@@ -15,6 +15,18 @@
 
 docker compose 写法见 `docker-compose.yml`，但**验证记录以本机真实 PG 16.2 的输出为准**（本交付环境无 docker）。
 
+### 1.1 前置依赖（复跑前必须具备，逐项声明）
+
+| 依赖 | 要求 | 由谁提供 | 缺失时的表现 |
+|---|---|---|---|
+| `uv` | ≥0.4，能执行 `uv run --python 3.11` | 本机安装 | `uv: command not found` |
+| Python 3.11 | CPython 3.11.x | `uv` 自动下载（`uv run --python 3.11` 会自行取） | 无 3.11 时该命令报错 |
+| PostgreSQL 16.2 | **不需要预先安装**：仓库内 `scripts/pg_up.py` 用 `pgserver` 内嵌二进制在本机起库，把连接串写进 `.pg_uri` | 仓库自带 | 若 `scripts/pg_up.py` 拿不到内嵌二进制，需自备 PG 16 并手工设置 `DATABASE_URL` |
+| Node.js + npm | Node ≥18、npm ≥9（实测 v20.19.2 / 10.9.2），仅前端 e2e 需要 | 本机安装 | 只有后端验证时可忽略 |
+| Playwright + Chromium | 仅前端 e2e 需要（`node node_modules/playwright/cli.js install chromium`） | 仓库 `frontend/package.json` | 只跑后端 pytest 可忽略 |
+
+说明：`bash scripts/verify.sh` 自己会调 `scripts/pg_up.py` 起库、跑迁移、跑 seed、跑 pytest，因此**不需要 docker、不需要 root、不需要预装 PostgreSQL**；但需要 `uv` 与能下载 Python 3.11 的网络（首次）或本机已有的 3.11。`docker compose up -d db` 只是等价路径，本仓库的验证记录不使用它。
+
 ## 2. 起服务
 
 ```bash
@@ -37,10 +49,13 @@ cd ../frontend && npm ci && npm run dev
 
 ## 3. 数据模型与关键设计决定
 
-表（10 张）：`event`（我方角色存 `our_role`，带 CHECK `ck_event_role`）、`event_link`、`event_module_flag`、`task`、`task_dependency`、
-`event_transition_log`、`event_outbox`、`receipt`、`cooperation_stub`、`module_stat_stub`。
+表（12 张）：`event`（我方角色存 `our_role`，带 CHECK `ck_event_role`）、`event_link`、`event_module_flag`、`task`、`task_dependency`、
+`event_transition_log`、`event_outbox`、`receipt`、`cooperation_stub`、`module_stat_stub`，
+以及第二轮返工新增的 `event_org`（一场活动的多个参与组织）与 `module_blocker`（各模块上报的阻塞项）。
 
-> 2026-12-13 更正：旧文写「11 张」并列出 `event_org`，实际模型与迁移均为 10 张、无 `event_org`（角色直接存在 `event.our_role`）。
+> 表数说明：2026-12-13 首版为 10 张（当时确实没有 `event_org`，本条更正作废）；
+> 2026-12-23 第二轮返工按买家第 2 条新增 `event_org`、按第 6 条新增 `module_blocker`，迁移 `b7a1c4d92e10`，现为 12 张。
+> `event.our_role`（活动本身的我方角色）与 `event_org.org_role`（该活动下的参与组织角色）是两个不同的东西，不混用。
 
 统一字段：`id`(UUID)、`created_at`、`created_by`、`updated_at`、`deleted_at`（软删除）；业务表带 `event_id`；
 时间存 UTC、展示按 `event.timezone`；金额存整数分。
@@ -135,7 +150,7 @@ viewport 1600×1000（fullPage 时高度随内容），非人工摆拍。其中 
 |---|---|
 | `docs/verify-raw.txt` | `bash scripts/verify.sh` 全文（起库 → 迁移 → seed → pytest） |
 | `docs/pytest-raw.txt` | `pytest -q` 全文（含 warnings 与耗时） |
-| `docs/pytest-v-raw.txt` | `pytest -v` 全文（18 条用例全名） |
+| `docs/pytest-v-raw.txt` | `pytest -v` 全文（25 条用例全名，7 个测试文件） |
 | `docs/playwright-raw.txt` | `npx playwright test` 全文 |
 | `docs/curl-raw.txt` | 打活服务的 `curl /api/events` 与 `/healthz` 原文 |
 | `docs/versions-raw.txt` | 版本串（Python / Node / npm / PostgreSQL） |
